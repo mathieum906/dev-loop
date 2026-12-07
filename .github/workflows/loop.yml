@@ -6,7 +6,8 @@ name: dev-loop
 # Two jobs:
 #   design   runs when an issue gets the `idea` label, or when someone with
 #            write access comments on a `needs-approval` issue.
-#   approve  runs when that comment is /approve, and adds the `approved` label.
+#   approve  runs when that comment holds an /approve command, and adds the
+#            `approved` label.
 #   build    runs when an issue gets the `approved` label, after an /approve
 #            comment, or when a build finishes and more approved issues wait.
 #
@@ -59,12 +60,19 @@ defaults:
 
 jobs:
   design:
+    # `approve` runs first for any comment that mentions /approve and says
+    # whether it was an approval. Every other comment on a waiting ticket is
+    # a revision request. `approve` is skipped for all other events, so this
+    # job must not wait for it to succeed.
+    needs: approve
     if: >-
-      (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'idea') ||
-      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-       !startsWith(github.event.comment.body, '/approve') &&
-       contains(github.event.issue.labels.*.name, 'needs-approval') &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+      !cancelled() && needs.approve.result != 'failure' && (
+        (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'idea') ||
+        (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+         needs.approve.outputs.approved != 'true' &&
+         contains(github.event.issue.labels.*.name, 'needs-approval') &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+      )
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 30
     concurrency:
@@ -300,13 +308,14 @@ jobs:
           set_state "$ISSUE" loop-failed
 
   approve:
-    # A comment whose first word is /approve, from someone who can write to the
-    # repository, approves the design. This job only turns that comment into
-    # the `approved` label. It holds no lock, so an approval can't be lost
-    # while builds are queued.
+    # A comment approves the design when /approve is its first word or stands
+    # alone on a line, and its author can write to the repository. A note
+    # followed by /approve on its own line is an approval with a note for the
+    # builder. This job only turns the comment into the `approved` label. It
+    # holds no lock, so an approval can't be lost while builds are queued.
     if: >-
       github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-      startsWith(github.event.comment.body, '/approve') &&
+      contains(github.event.comment.body, '/approve') &&
       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 5
@@ -324,18 +333,28 @@ jobs:
       - name: Turn the comment into the approved label
         id: approve
         run: |
-          # First word of the first line. GitHub sends CRLF line endings.
-          first_line="${COMMENT_BODY%%$'\n'*}"
-          first_line="${first_line%$'\r'}"
-          read -r first_word _ <<< "$first_line" || true
-          first_word="$(tr '[:upper:]' '[:lower:]' <<< "$first_word")"
-          case "$first_word" in
-            /approve | /approved) ;;
-            *)
-              echo "The comment's first word is not /approve. Ignoring it."
-              exit 0
-              ;;
-          esac
+          # /approve counts as the first word of the comment, or alone on any
+          # later line. GitHub sends CRLF line endings.
+          is_approval=false
+          first=true
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            read -r word rest <<< "$line" || true
+            word="$(tr '[:upper:]' '[:lower:]' <<< "$word")"
+            if [ "$word" = "/approve" ] || [ "$word" = "/approved" ]; then
+              if [ "$first" = true ] || [ -z "$rest" ]; then
+                is_approval=true
+                break
+              fi
+            fi
+            if [ -n "$word" ]; then
+              first=false
+            fi
+          done <<< "$COMMENT_BODY"
+          if [ "$is_approval" != true ]; then
+            echo "The comment mentions /approve but not as a command. It counts as a revision request."
+            exit 0
+          fi
 
           permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission)"
           case "$permission" in

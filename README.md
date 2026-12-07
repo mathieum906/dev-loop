@@ -18,7 +18,7 @@ Each ticket carries one of these labels.
 
 If the build agent can't build a design as written, it says why on the ticket and the ticket goes back to `needs-approval`.
 
-A comment approves a design when its first word is `/approve` and its author has write access to the repository. Any other comment on a `needs-approval` ticket is a request to revise the design.
+A comment approves a design when `/approve` is its first word or stands alone on a line, and its author has write access to the repository. A note followed by `/approve` on its own line approves the design and leaves the note for the build agent. Any other comment on a `needs-approval` ticket is a request to revise the design.
 
 ## What a project needs
 
@@ -84,10 +84,9 @@ Each build branches from the default branch as it is at that moment. Two approve
 
 ## Tested so far
 
-A private sandbox project has run the design half end to end: the label starts the run, the agent writes a design, the workflow posts it, and the ticket moves to `needs-approval`. The failure path has run too. Not yet exercised:
+A private sandbox project has run the design half end to end: the label starts the run, the agent writes a design, the workflow posts it, and the ticket moves to `needs-approval`. A reply on the ticket got the design revised. The failure path has run too, and a run with full output confirmed the design agent called file tools only. Not yet exercised:
 
 - The build job past an empty queue: the agent building, the second check, the push and the PR.
 - Approval by an `/approve` comment.
 - `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
-- The design agent's disallow list. The flag is set, and no run has yet confirmed the shell is gone.
 - `use_claude_app: true`.
