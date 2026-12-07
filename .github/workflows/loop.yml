@@ -438,14 +438,15 @@ jobs:
             '
           }
 
-          # Push HEAD to BRANCH with PUSH_TOKEN, whatever git auth earlier steps left behind.
+          # push_branch BRANCH [TOKEN]: push HEAD to BRANCH, whatever git auth
+          # earlier steps left behind. TOKEN defaults to PUSH_TOKEN.
           push_branch() {
-            local key
+            local key token="${2:-$PUSH_TOKEN}"
             git config --local --get-regexp '^http\..*\.extraheader$' 2>/dev/null | cut -d' ' -f1 | sort -u |
               while IFS= read -r key; do
                 git config --local --unset-all "$key" || true
               done || true
-            git push --force "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$1"
+            git push --force "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$1"
           }
           EOF
 
@@ -627,12 +628,14 @@ jobs:
           source "$RUNNER_TEMP/dev-loop.sh"
           note=""
           # Keep whatever the agent got done, so a failed run isn't lost work.
+          # Push with the workflow's own token: it can always write a branch,
+          # and a bad DEV_LOOP_TOKEN may be why the run failed.
           if [ -n "$BASE" ] && git rev-parse --git-dir > /dev/null 2>&1; then
             git add -A || true
             git diff --cached --quiet || git commit -q -m "Partial work for #$ISSUE" || true
             ahead="$(git rev-list --count "$BASE..HEAD" 2> /dev/null || echo 0)"
-            if [ "$ahead" -gt 0 ] && push_branch "$BRANCH"; then
-              note=" Partial work is on the branch \`$BRANCH\`."
+            if [ "$ahead" -gt 0 ] && push_branch "$BRANCH" "$GH_TOKEN"; then
+              note=" The work so far is on the branch \`$BRANCH\`."
             fi
           fi
           gh issue comment "$ISSUE" --body "The build run failed: $(run_url).$note Add the \`approved\` label again to retry."
