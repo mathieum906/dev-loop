@@ -10,13 +10,15 @@ Each ticket carries one of these labels.
 |---|---|---|
 | `idea` | You | You open an issue and add `idea`. |
 | `designing` | Design agent | It reads the ticket, `CLAUDE.md` and the code, then posts a design. A concept too big for one PR becomes several tickets, each with its own design. |
-| `needs-approval` | You | Reply and the design gets revised. Add `approved` to queue the build. |
+| `needs-approval` | You | Reply and the design gets revised. Comment `/approve` or add `approved` to queue the build. |
 | `approved` | Build agent | The oldest approved ticket is built next, one at a time. |
 | `building` | Build agent | It implements the design on `dev-loop/issue-N` and runs the check command. The workflow runs the check again, pushes, and opens the PR. |
 | `in-review` | You | Review and merge. The PR closes the ticket. |
 | `loop-failed` | You | A run failed. The comment links the run. Add `idea` or `approved` again to retry. |
 
 If the build agent can't build a design as written, it says why on the ticket and the ticket goes back to `needs-approval`.
+
+A comment approves a design when its first word is `/approve` and its author has write access to the repository. Any other comment on a `needs-approval` ticket is a request to revise the design.
 
 ## What a project needs
 
@@ -85,6 +87,7 @@ Each build branches from the default branch as it is at that moment. Two approve
 A private sandbox project has run the design half end to end: the label starts the run, the agent writes a design, the workflow posts it, and the ticket moves to `needs-approval`. The failure path has run too. Not yet exercised:
 
 - The build job past an empty queue: the agent building, the second check, the push and the PR.
+- Approval by an `/approve` comment.
 - `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
 - The design agent's disallow list. The flag is set, and no run has yet confirmed the shell is gone.
 - `use_claude_app: true`.
