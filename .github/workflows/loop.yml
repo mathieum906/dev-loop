@@ -240,10 +240,13 @@ jobs:
             - Write only inside `.dev-loop/`. Change no other file.
             - The builder follows the design literally. If a step is vague, the
               build will be wrong.
+          # The allow list only pre-approves tools. Without the disallow list
+          # the agent still has a shell, and read-only commands run unasked.
           claude_args: |
             --model ${{ inputs.design_model }}
             --permission-mode default
             --allowedTools "Read,Glob,Grep,Write,Edit"
+            --disallowedTools "Bash,WebFetch,WebSearch"
 
       - name: Post the design
         if: steps.claim.outputs.go == 'true'

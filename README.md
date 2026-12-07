@@ -41,7 +41,7 @@ If the build agent can't build a design as written, it says why on the ticket an
    ```bash
    gh secret set DEV_LOOP_TOKEN --repo owner/project
    ```
-   Use `ANTHROPIC_API_KEY` in place of the first one if you chose an API key.
+   Use `ANTHROPIC_API_KEY` in place of the first one if you chose an API key. A token copied from a terminal can pick up a space or lose a wrapped line. Every run starts by checking the credential and printing its length, so a bad paste fails early with a clear message.
 3. Create the labels:
    ```bash
    scripts/setup-labels.sh owner/project
@@ -58,6 +58,7 @@ If the build agent can't build a design as written, it says why on the ticket an
 | `build_model` | `opus` | Model for the build agent. |
 | `runs_on` | `ubuntu-latest` | Runner label. |
 | `use_claude_app` | `false` | Authenticate the Claude action as the Claude GitHub App. Needs the app installed on the project. |
+| `show_full_output` | `false` | Print everything the agents say and do into the run log. Turn it on to debug a failing run. |
 
 ## Why the extra token
 
@@ -74,16 +75,16 @@ Each build branches from the default branch as it is at that moment. Two approve
 ## Safety
 
 - Plain shell steps do every GitHub write: comments, labels, new issues, the push and the PR. The agents' job is to read and write files in the checkout.
-- The design agent has file tools only, no shell, and its job's token can't write to the repository. Its checkout is thrown away after the run.
+- The design agent's shell and web tools are disallowed, which leaves it file tools only. Its job's token can't write to the repository, and its checkout is thrown away after the run.
 - The build agent can run any command on the runner, and its job's token can push. Its prompt tells it not to, but the real guard is a protected default branch. Don't run the loop on a project without one.
 - Ticket text is input to the agents. Only someone with write access can add a label or trigger a revision, but anyone who can file an issue supplies text an agent will read once you add `idea`. Read a ticket before you label it.
 - The second approval is the PR merge. Don't enable auto-merge on loop PRs until you trust the loop on that project.
 
-## Not yet tested
+## Tested so far
 
-No project has run this loop yet. Check these on the first run:
+A private sandbox project has run the design half end to end: the label starts the run, the agent writes a design, the workflow posts it, and the ticket moves to `needs-approval`. The failure path has run too. Not yet exercised:
 
-- The Claude action starting inside a called workflow with `github_token` set to the workflow token. If it refuses, set `use_claude_app: true` and install the app with `/install-github-app`.
-- The design agent writing `.dev-loop/design.md` under `--permission-mode default` with the tool list in `loop.yml`.
+- The build job past an empty queue: the agent building, the second check, the push and the PR.
 - `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
-- Passing secrets by name from a personal account's project to this repository's workflow.
+- The design agent's disallow list. The flag is set, and no run has yet confirmed the shell is gone.
+- `use_claude_app: true`.
