@@ -1,6 +1,30 @@
 # dev-loop
 
-Tickets go in as GitHub issues. One agent designs each ticket, you approve the design, and a second agent builds it and opens a pull request. This repository holds the loop. A project joins with one workflow file.
+An AI development loop that runs on GitHub Issues and GitHub Actions. You file a ticket. One agent designs it and waits for your approval. A second agent builds the approved design and opens a pull request. You review and merge.
+
+The whole loop is one reusable workflow. A project joins with a single workflow file and two secrets. There is no server to run.
+
+```
+you            open an issue, add the `idea` label
+                 |
+design agent   posts a design on the ticket
+                 |
+you            reply to revise it, or comment /approve      <- first gate
+                 |
+build agent    writes code and tests, runs your check command
+                 |
+publish job    pushes a branch, opens a pull request, CI runs
+                 |
+you            review and merge                             <- second gate
+```
+
+## Why it's built this way
+
+- **Two human gates.** An agent never decides what gets built or what gets merged. You approve the design before any code exists, and you merge the pull request.
+- **The agents hold no write access.** The build agent can run any command, so its job gets a read-only token. Its commits travel as a git bundle to a separate job, which holds the write tokens and never runs what the agent wrote.
+- **Labels are the queue.** State lives on the ticket, where you can read it and change it by hand. A workflow run is only a wake-up call, so a lost or repeated run can't lose a ticket.
+- **Nothing about your project lives in the loop.** A project supplies a check command and a `CLAUDE.md`. Everything the agents know about the project comes from those two.
+- **Shell steps do every GitHub write.** Comments, labels, pushes and pull requests are plain `gh` and `git` commands in the workflow. That keeps them predictable, and each one can be tested without an agent.
 
 ## States
 
@@ -28,8 +52,8 @@ A comment approves a design when `/approve` is its first word or stands alone on
 
 ## Set up once
 
-1. Push this repository to GitHub.
-2. If it is private, open its Settings, then Actions, then General, and under Access allow your other repositories to use its workflows.
+1. Fork this repository to your own account. Your projects call the workflow from your fork, so the loop changes only when you update it.
+2. If your fork is private, open its Settings, then Actions, then General, and under Access allow your other repositories to use its workflows.
 3. Create a Claude credential. `claude setup-token` makes one from a Claude subscription. An API key from the Claude Console works too.
 4. Optional but recommended: create a fine-grained personal access token with read and write access to Contents and Pull requests on the projects that will use the loop. See "Why the extra token" below.
 
@@ -88,11 +112,26 @@ Each build branches from the default branch as it is at that moment. Two approve
 
 ## Tested so far
 
-A private sandbox project has run the loop end to end: the `idea` label, a design, a revision from a reply, approval by an `/approve` comment, the build, the workflow's second check, the push, and a PR that links the ticket and started CI. A run with full output confirmed the design agent called file tools only. Three failure paths have run too: a truncated Claude credential, a token that couldn't push, and a token that couldn't open a PR. Not yet exercised:
+A private sandbox project has run the loop end to end on three tickets:
 
-- `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
+- The `idea` label, a design, a revision from a reply, and approval by an `/approve` comment.
+- The build, the workflow's second check, the push, and a PR that links the ticket and started CI.
+- Two tickets approved a second apart. The first was built while the second waited at `approved`, and the second started three seconds after the first was published, with nobody touching it.
+- The token each job received, read from the run log: issues write for `pick`, read-only for `build`, write for `publish`.
+- A closed ticket losing its loop labels.
+- A run with full output, which confirmed the design agent called file tools only.
+
+Four failure paths have run too: a truncated Claude credential, a token that couldn't push, a token that couldn't open a PR, and an approval written in a form the loop didn't yet accept. Each one now fails with a clear message or can't happen.
+
+Not yet exercised:
+
 - The fallback without `DEV_LOOP_TOKEN`.
 - `scripts/add-to-repo.sh --pr`. The default mode has run for real.
-- The `tidy` job on a real closed ticket.
 
-That pass ran before the build was split into separate pick, build and publish jobs. The split has passed local tests of each step and has not yet built a ticket on GitHub.
+## How this was built
+
+The requirements and the decisions are mine: what the loop should do, that it must know nothing about any one project, where a person has to approve, and what to hold back, such as automatic merging. Claude Code proposed much of the mechanism and wrote the workflow and scripts while we worked through it together, and its co-author line is on every commit. The failures listed above are real ones we hit on the way.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
