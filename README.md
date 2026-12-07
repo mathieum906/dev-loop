@@ -84,9 +84,8 @@ Each build branches from the default branch as it is at that moment. Two approve
 
 ## Tested so far
 
-A private sandbox project has run the design half end to end: the label starts the run, the agent writes a design, the workflow posts it, and the ticket moves to `needs-approval`. A reply on the ticket got the design revised. The failure path has run too, and a run with full output confirmed the design agent called file tools only. Not yet exercised:
+A private sandbox project has run the loop end to end: the `idea` label, a design, a revision from a reply, approval by an `/approve` comment, the build, the workflow's second check, the push, and a PR that links the ticket and started CI. A run with full output confirmed the design agent called file tools only. Three failure paths have run too: a truncated Claude credential, a token that couldn't push, and a token that couldn't open a PR. Not yet exercised:
 
-- The build job past an empty queue: the agent building, the second check, the push and the PR.
-- Approval by an `/approve` comment.
 - `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
+- The fallback without `DEV_LOOP_TOKEN`.
 - `use_claude_app: true`.
