@@ -35,20 +35,21 @@ A comment approves a design when `/approve` is its first word or stands alone on
 
 ## Add the loop to a project
 
-1. Copy `templates/dev-loop.yml` to `.github/workflows/dev-loop.yml` and set `setup_command` and `check_command`.
-2. Add the secrets:
+1. Add the caller workflow and the labels:
    ```bash
-   gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo owner/project
+   scripts/add-to-repo.sh owner/project "npm test"
    ```
+   The second argument is the check command. A third, optional one is the setup command. Add `--dry-run` to see the workflow file without changing anything, or `--pr` to get a pull request instead of a commit on the default branch. The script is safe to run again, and it ends by listing what the project still lacks.
+2. Store the secrets:
    ```bash
-   gh secret set DEV_LOOP_TOKEN --repo owner/project
+   scripts/set-secrets.sh owner/project
    ```
-   Use `ANTHROPIC_API_KEY` in place of the first one if you chose an API key. A token copied from a terminal can pick up a space or lose a wrapped line. Every run starts by checking the credential and printing its length, so a bad paste fails early with a clear message.
-3. Create the labels:
-   ```bash
-   scripts/setup-labels.sh owner/project
-   ```
-4. Open an issue, add `idea`, and watch the Actions tab.
+   It asks for the Claude credential and the GitHub token once each, with hidden input, strips stray whitespace, and sends them straight to GitHub. Give it several repositories to store the same values on all of them. Every run of the loop also checks the Claude credential first, so a bad paste fails early with a clear message.
+3. Open an issue, add `idea`, and watch the Actions tab.
+
+To cover many repositories with one GitHub token, create the fine-grained token with access to all repositories. It is only ever present in the publish job.
+
+`templates/dev-loop.yml` shows the workflow file the script writes, if you'd rather add it by hand.
 
 ## Inputs
 
@@ -91,5 +92,7 @@ A private sandbox project has run the loop end to end: the `idea` label, a desig
 
 - `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
 - The fallback without `DEV_LOOP_TOKEN`.
+- `scripts/add-to-repo.sh --pr`. The default mode has run for real.
+- The `tidy` job on a real closed ticket.
 
 That pass ran before the build was split into separate pick, build and publish jobs. The split has passed local tests of each step and has not yet built a ticket on GitHub.
