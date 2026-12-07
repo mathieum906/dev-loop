@@ -39,6 +39,10 @@ on:
         description: Let the Claude action authenticate as the Claude GitHub App instead of the workflow token. Needs the app installed on the repo.
         type: boolean
         default: false
+      show_full_output:
+        description: Print everything the agents say and do into the run log. Use it to debug a failing run, then turn it off.
+        type: boolean
+        default: false
     secrets:
       ANTHROPIC_API_KEY:
         required: false
@@ -130,6 +134,34 @@ jobs:
           set_state "$ISSUE" designing
           echo "go=true" >> "$GITHUB_OUTPUT"
 
+      - name: Check the Claude credential
+        if: steps.claim.outputs.go == 'true'
+        env:
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          # A token pasted from a terminal often carries a space or a line
+          # break, and the agent then fails with no useful message.
+          check() {
+            local name="$1" value="$2"
+            if [ -z "$value" ]; then
+              return 0
+            fi
+            case "$value" in
+              *[[:space:]]*)
+                echo "::error::$name contains a space or a line break. Store it again as one unbroken string."
+                exit 1
+                ;;
+            esac
+            echo "$name is set, ${#value} characters."
+          }
+          if [ -z "$OAUTH_TOKEN$API_KEY" ]; then
+            echo "::error::Set the CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret."
+            exit 1
+          fi
+          check CLAUDE_CODE_OAUTH_TOKEN "$OAUTH_TOKEN"
+          check ANTHROPIC_API_KEY "$API_KEY"
+
       - uses: actions/checkout@v6
         if: steps.claim.outputs.go == 'true'
         with:
@@ -149,6 +181,7 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ !inputs.use_claude_app && github.token || '' }}
+          show_full_output: ${{ inputs.show_full_output }}
           prompt: |
             You are the design agent in an automated dev loop. A different agent
             will build from what you write. It has this repository and your
@@ -343,6 +376,32 @@ jobs:
           echo "issue=$next" >> "$GITHUB_OUTPUT"
           echo "branch=dev-loop/issue-$next" >> "$GITHUB_OUTPUT"
 
+      - name: Check the Claude credential
+        if: steps.pick.outputs.issue != ''
+        env:
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          check() {
+            local name="$1" value="$2"
+            if [ -z "$value" ]; then
+              return 0
+            fi
+            case "$value" in
+              *[[:space:]]*)
+                echo "::error::$name contains a space or a line break. Store it again as one unbroken string."
+                exit 1
+                ;;
+            esac
+            echo "$name is set, ${#value} characters."
+          }
+          if [ -z "$OAUTH_TOKEN$API_KEY" ]; then
+            echo "::error::Set the CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret."
+            exit 1
+          fi
+          check CLAUDE_CODE_OAUTH_TOKEN "$OAUTH_TOKEN"
+          check ANTHROPIC_API_KEY "$API_KEY"
+
       - uses: actions/checkout@v6
         if: steps.pick.outputs.issue != ''
         with:
@@ -377,6 +436,7 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ !inputs.use_claude_app && github.token || '' }}
+          show_full_output: ${{ inputs.show_full_output }}
           # A finished build wakes the next one with the workflow token, so that
           # run's actor is this bot.
           allowed_bots: "github-actions[bot]"
