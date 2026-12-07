@@ -1,0 +1,22 @@
+# Copy to .github/workflows/ci.yml in a project that has no CI yet.
+# Use the same two commands as in dev-loop.yml, then make the `check` job a
+# required status check on the default branch.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up
+        run: corepack enable && pnpm install --frozen-lockfile
+      - name: Check
+        run: pnpm typecheck && pnpm test
