@@ -8,11 +8,13 @@ name: dev-loop
 #            write access comments on a `needs-approval` issue.
 #   approve  runs when that comment holds an /approve command, and adds the
 #            `approved` label.
-#   build    runs when an issue gets the `approved` label, after an /approve
+#   pick, build, publish
+#            run when an issue gets the `approved` label, after an /approve
 #            comment, or when a build finishes and more approved issues wait.
 #
 # The agents only read and write files in the checkout. Every GitHub write
-# (labels, comments, issues, push, pull request) is a plain shell step below.
+# (labels, comments, issues, push, pull request) is a plain shell step, and
+# no agent shares a job with a token that can write code.
 
 on:
   workflow_call:
@@ -37,10 +39,6 @@ on:
         description: Runner label.
         type: string
         default: ubuntu-latest
-      use_claude_app:
-        description: Let the Claude action authenticate as the Claude GitHub App instead of the workflow token. Needs the app installed on the repo.
-        type: boolean
-        default: false
       show_full_output:
         description: Print everything the agents say and do into the run log. Use it to debug a failing run, then turn it off.
         type: boolean
@@ -81,7 +79,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-      id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -190,7 +187,7 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ !inputs.use_claude_app && github.token || '' }}
+          github_token: ${{ github.token }}
           show_full_output: ${{ inputs.show_full_output }}
           prompt: |
             You are the design agent in an automated dev loop. A different agent
@@ -374,7 +371,12 @@ jobs:
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$ISSUE/labels" -f "labels[]=approved" --silent
           echo "approved=true" >> "$GITHUB_OUTPUT"
 
-  build:
+  # The build is three jobs, so that the agent never shares a job with a token
+  # that can write:
+  #   pick     takes the next ticket. Holds an issues token, runs no agent.
+  #   build    runs the agent and the check. Its token can only read.
+  #   publish  pushes the branch and opens the PR. Runs no project code.
+  pick:
     # `approve` is skipped for every event but an /approve comment, so this
     # job must not wait for it to succeed.
     needs: approve
@@ -385,86 +387,71 @@ jobs:
         needs.approve.outputs.approved == 'true'
       )
     runs-on: ${{ inputs.runs_on }}
-    timeout-minutes: 120
-    # One build at a time per repository. The labels are the queue. A run is
-    # only a wake-up call, so it never matters which event started it.
+    timeout-minutes: 5
+    # Picking is the only step that must not overlap with itself. The labels
+    # are the queue and the `building` label is the lock: one ticket builds at
+    # a time. A run is only a wake-up call, so it never matters which event
+    # started it or whether a waiting run gets replaced by a newer one.
     concurrency:
-      group: dev-loop-build-${{ github.repository }}
+      group: dev-loop-pick-${{ github.repository }}
       cancel-in-progress: false
     permissions:
-      contents: write
       issues: write
-      pull-requests: write
-      actions: write
-      id-token: write
+    outputs:
+      issue: ${{ steps.pick.outputs.issue }}
+      branch: ${{ steps.pick.outputs.branch }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PUSH_TOKEN: ${{ secrets.DEV_LOOP_TOKEN || github.token }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      CHECK_COMMAND: ${{ inputs.check_command }}
-      SETUP_COMMAND: ${{ inputs.setup_command }}
     steps:
-      - name: Write helpers
-        run: |
-          cat > "$RUNNER_TEMP/dev-loop.sh" <<'EOF'
-          LOOP_LABELS=" idea designing needs-approval approved building in-review loop-failed "
-
-          set_state() {
-            local issue="$1" new="${2:-}" name
-            gh api "repos/$GITHUB_REPOSITORY/issues/$issue/labels" --paginate --jq '.[].name' |
-              while IFS= read -r name; do
-                case "$LOOP_LABELS" in
-                  *" $name "*)
-                    if [ "$name" != "$new" ]; then
-                      gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$issue/labels/$name" --silent || true
-                    fi
-                    ;;
-                esac
-              done
-            if [ -n "$new" ]; then
-              gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$issue/labels" -f "labels[]=$new" --silent
-            fi
-          }
-
-          run_url() {
-            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          }
-
-          write_thread() {
-            gh issue view "$1" --json number,title,body,author,comments --jq '
-              "# Ticket #\(.number): \(.title)\n\nFiled by \(.author.login)\n\n\(.body)\n",
-              (.comments[] | "\n---\n\nComment by \(.author.login) (\(.authorAssociation)), \(.createdAt)\n\n\(.body)\n")
-            '
-          }
-
-          # push_branch BRANCH [TOKEN]: push HEAD to BRANCH, whatever git auth
-          # earlier steps left behind. TOKEN defaults to PUSH_TOKEN.
-          push_branch() {
-            local key token="${2:-$PUSH_TOKEN}"
-            git config --local --get-regexp '^http\..*\.extraheader$' 2>/dev/null | cut -d' ' -f1 | sort -u |
-              while IFS= read -r key; do
-                git config --local --unset-all "$key" || true
-              done || true
-            git push --force "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$1"
-          }
-          EOF
-
       - name: Take the oldest approved ticket
         id: pick
         run: |
-          source "$RUNNER_TEMP/dev-loop.sh"
+          building="$(gh issue list --state open --label building --limit 1 --json number --jq '.[0].number // empty')"
+          if [ -n "$building" ]; then
+            echo "Ticket #$building is being built. The queue moves on when it finishes."
+            exit 0
+          fi
           next="$(gh issue list --state open --label approved --limit 200 --json number --jq 'map(.number) | min // empty')"
           if [ -z "$next" ]; then
             echo "The queue is empty."
             exit 0
           fi
-          set_state "$next" building
+          # Swap the loop labels for `building`.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$next/labels" --paginate --jq '.[].name' |
+            while IFS= read -r name; do
+              case " idea designing needs-approval approved in-review loop-failed " in
+                *" $name "*) gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$next/labels/$name" --silent || true ;;
+              esac
+            done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$next/labels" -f "labels[]=building" --silent
           echo "issue=$next" >> "$GITHUB_OUTPUT"
           echo "branch=dev-loop/issue-$next" >> "$GITHUB_OUTPUT"
 
+  build:
+    needs: pick
+    # A skipped job upstream (`approve`) would skip this one too, hence the
+    # explicit status check.
+    if: ${{ !cancelled() && needs.pick.result == 'success' && needs.pick.outputs.issue != '' }}
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 120
+    # Read-only. Whatever the agent runs in its shell, this job's token can't
+    # push, comment or label, and no other secret but the Claude credential
+    # is present.
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      base: ${{ steps.prepare.outputs.base }}
+      blocked: ${{ steps.collect.outputs.blocked }}
+      commits: ${{ steps.collect.outputs.commits }}
+    env:
+      ISSUE: ${{ needs.pick.outputs.issue }}
+      BRANCH: ${{ needs.pick.outputs.branch }}
+      CHECK_COMMAND: ${{ inputs.check_command }}
+      SETUP_COMMAND: ${{ inputs.setup_command }}
+    steps:
       - name: Check the Claude credential
-        if: steps.pick.outputs.issue != ''
         env:
           OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -490,7 +477,6 @@ jobs:
           check ANTHROPIC_API_KEY "$API_KEY"
 
       - uses: actions/checkout@v6
-        if: steps.pick.outputs.issue != ''
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
@@ -498,39 +484,39 @@ jobs:
 
       - name: Prepare the branch
         id: prepare
-        if: steps.pick.outputs.issue != ''
         env:
-          ISSUE: ${{ steps.pick.outputs.issue }}
-          BRANCH: ${{ steps.pick.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          source "$RUNNER_TEMP/dev-loop.sh"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           git switch -c "$BRANCH"
           mkdir -p .dev-loop
           echo ".dev-loop/" >> .git/info/exclude
-          write_thread "$ISSUE" > .dev-loop/issue.md
+          gh issue view "$ISSUE" --json number,title,body,author,comments --jq '
+            "# Ticket #\(.number): \(.title)\n\nFiled by \(.author.login)\n\n\(.body)\n",
+            (.comments[] | "\n---\n\nComment by \(.author.login) (\(.authorAssociation)), \(.createdAt)\n\n\(.body)\n")
+          ' > .dev-loop/issue.md
 
       - name: Set up the project
-        if: steps.pick.outputs.issue != '' && inputs.setup_command != ''
+        if: inputs.setup_command != ''
         run: bash -euo pipefail -c "$SETUP_COMMAND"
 
       - name: Build
-        if: steps.pick.outputs.issue != ''
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ !inputs.use_claude_app && github.token || '' }}
+          github_token: ${{ github.token }}
           show_full_output: ${{ inputs.show_full_output }}
           # A finished build wakes the next one with the workflow token, so that
           # run's actor is this bot.
           allowed_bots: "github-actions[bot]"
           prompt: |
             You are the build agent in an automated dev loop. Build ticket
-            #${{ steps.pick.outputs.issue }} on the current branch,
-            `${{ steps.pick.outputs.branch }}`.
+            #${{ needs.pick.outputs.issue }} on the current branch,
+            `${{ needs.pick.outputs.branch }}`.
 
             Read first:
             - `.dev-loop/issue.md`. It holds the ticket and every comment on it.
@@ -545,9 +531,9 @@ jobs:
             1. Implement the design, including the acceptance tests it names.
             2. Run the check command until it passes:
                `${{ inputs.check_command }}`
-            3. Commit your work on this branch with clear messages. Don't push
-               and don't open a pull request. The workflow does both when you
-               finish.
+            3. Commit your work on this branch with clear messages. You can't
+               push or open a pull request from here. The workflow does both
+               when you finish.
             4. Write `.dev-loop/pr.md`. Line 1 is the pull request title. The
                rest is the description: what changed, how it maps to the
                design, and what the reviewer should look at closely.
@@ -563,20 +549,157 @@ jobs:
             --model ${{ inputs.build_model }}
             --allowedTools "Read,Glob,Grep,Edit,Write,Bash"
 
-      - name: Check, push and open the pull request
-        if: steps.pick.outputs.issue != ''
+      - name: Collect the work
+        id: collect
+        # Runs after a failed agent too, so its work so far isn't lost.
+        if: ${{ !cancelled() && steps.prepare.outputs.base != '' }}
         env:
-          ISSUE: ${{ steps.pick.outputs.issue }}
-          BRANCH: ${{ steps.pick.outputs.branch }}
           BASE: ${{ steps.prepare.outputs.base }}
+        run: |
+          out="$RUNNER_TEMP/dev-loop-out"
+          mkdir -p "$out"
+          for f in pr.md blocked.md; do
+            if [ -s ".dev-loop/$f" ]; then
+              cp ".dev-loop/$f" "$out/$f"
+            fi
+          done
+          if [ -s "$out/blocked.md" ]; then
+            echo "blocked=true" >> "$GITHUB_OUTPUT"
+          fi
+          git add -A
+          git diff --cached --quiet || git commit -q -m "Finish work for #$ISSUE"
+          commits="$(git rev-list --count "$BASE..HEAD")"
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+          if [ "$commits" -gt 0 ]; then
+            # The commits travel to the publish job as a bundle.
+            git update-ref refs/dev-loop/work HEAD
+            git bundle create "$out/work.bundle" refs/dev-loop/work "^$BASE"
+          fi
+
+      - name: Run the check
+        # The agent says the check passes. Run it again here, after the agent
+        # has stopped, so the PR doesn't rest on the agent's word. This job
+        # holds no write token, so the project's code is safe to run.
+        if: steps.collect.outputs.blocked != 'true'
+        env:
+          COMMITS: ${{ steps.collect.outputs.commits }}
+        run: |
+          if [ "$COMMITS" = "0" ]; then
+            echo "::error::The build agent made no commits and wrote no .dev-loop/blocked.md"
+            exit 1
+          fi
+          bash -euo pipefail -c "$CHECK_COMMAND"
+
+      - name: Hand the work to the publish job
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: dev-loop-work-${{ needs.pick.outputs.issue }}
+          path: ${{ runner.temp }}/dev-loop-out/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  publish:
+    needs: [pick, build]
+    # Runs whatever happened to the build, so the ticket always leaves
+    # `building` and the queue can move on.
+    if: ${{ always() && needs.pick.result == 'success' && needs.pick.outputs.issue != '' }}
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 15
+    # This job holds the tokens that can write. It runs git and gh only. It
+    # never checks out or executes what the agent wrote.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PUSH_TOKEN: ${{ secrets.DEV_LOOP_TOKEN || github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      ISSUE: ${{ needs.pick.outputs.issue }}
+      BRANCH: ${{ needs.pick.outputs.branch }}
+      BUILD_RESULT: ${{ needs.build.result }}
+      BLOCKED: ${{ needs.build.outputs.blocked }}
+    steps:
+      - name: Write helpers
+        run: |
+          cat > "$RUNNER_TEMP/dev-loop.sh" <<'EOF'
+          LOOP_LABELS=" idea designing needs-approval approved building in-review loop-failed "
+          WORK="$RUNNER_TEMP/dev-loop-in"
+
+          # set_state ISSUE [LABEL]: drop every loop label except LABEL, then add LABEL.
+          set_state() {
+            local issue="$1" new="${2:-}" name
+            gh api "repos/$GITHUB_REPOSITORY/issues/$issue/labels" --paginate --jq '.[].name' |
+              while IFS= read -r name; do
+                case "$LOOP_LABELS" in
+                  *" $name "*)
+                    if [ "$name" != "$new" ]; then
+                      gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$issue/labels/$name" --silent || true
+                    fi
+                    ;;
+                esac
+              done
+            if [ -n "$new" ]; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$issue/labels" -f "labels[]=$new" --silent
+            fi
+          }
+
+          run_url() {
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          }
+
+          # push_branch BRANCH TOKEN: push the local branch as it is.
+          push_branch() {
+            git push --force "https://x-access-token:${2}@github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$1:refs/heads/$1"
+          }
+
+          # load_work: turn the bundle from the build job into the local branch.
+          # Fetching a bundle only stores commits. Nothing in it is executed.
+          load_work() {
+            [ -s "$WORK/work.bundle" ] || return 1
+            git rev-parse -q --verify "refs/heads/$BRANCH" > /dev/null && return 0
+            git bundle verify -q "$WORK/work.bundle" &&
+              git fetch -q "$WORK/work.bundle" "refs/dev-loop/work:refs/heads/$BRANCH"
+          }
+          EOF
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the work from the build job
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: dev-loop-work-${{ needs.pick.outputs.issue }}
+          path: ${{ runner.temp }}/dev-loop-in
+
+      - name: Push and open the pull request
         run: |
           source "$RUNNER_TEMP/dev-loop.sh"
 
-          if [ -s .dev-loop/blocked.md ]; then
+          if [ "$BUILD_RESULT" != "success" ]; then
+            # Keep whatever the agent got done. The workflow's own token can
+            # always write a branch.
+            note=""
+            if load_work && push_branch "$BRANCH" "$GH_TOKEN"; then
+              note=" The work so far is on the branch \`$BRANCH\`."
+            fi
+            gh issue comment "$ISSUE" --body "The build run did not finish ($BUILD_RESULT): $(run_url).$note Add the \`approved\` label again to retry."
+            set_state "$ISSUE" loop-failed
+            exit 0
+          fi
+
+          if [ "$BLOCKED" = "true" ]; then
             {
               echo "The build agent stopped without building this."
               echo
-              cat .dev-loop/blocked.md
+              cat "$WORK/blocked.md"
               printf '\n\n---\n'
               echo 'Reply here to get the design revised, then approve it again.'
             } > "$RUNNER_TEMP/comment.md"
@@ -585,22 +708,16 @@ jobs:
             exit 0
           fi
 
-          git add -A
-          git diff --cached --quiet || git commit -q -m "Finish work for #$ISSUE"
-          if [ "$(git rev-list --count "$BASE..HEAD")" -eq 0 ]; then
-            echo "::error::The build agent made no commits and wrote no .dev-loop/blocked.md"
+          if ! load_work; then
+            echo "::error::The build passed but its work did not reach this job."
             exit 1
           fi
 
-          # The agent says the check passes. Run it again here so the PR
-          # doesn't rest on the agent's word.
-          bash -euo pipefail -c "$CHECK_COMMAND"
+          push_branch "$BRANCH" "$PUSH_TOKEN"
 
-          push_branch "$BRANCH"
-
-          if [ -s .dev-loop/pr.md ]; then
-            title="$(head -n 1 .dev-loop/pr.md | sed -E 's/^#+ *//')"
-            tail -n +2 .dev-loop/pr.md > "$RUNNER_TEMP/pr-body.md"
+          if [ -s "$WORK/pr.md" ]; then
+            title="$(head -n 1 "$WORK/pr.md" | sed -E 's/^#+ *//')"
+            tail -n +2 "$WORK/pr.md" > "$RUNNER_TEMP/pr-body.md"
           else
             title="$(gh issue view "$ISSUE" --json title --jq .title)"
             : > "$RUNNER_TEMP/pr-body.md"
@@ -618,31 +735,19 @@ jobs:
           fi
           set_state "$ISSUE" in-review
 
-      - name: Report a failed run
-        if: failure() && steps.pick.outputs.issue != ''
-        env:
-          ISSUE: ${{ steps.pick.outputs.issue }}
-          BRANCH: ${{ steps.pick.outputs.branch }}
-          BASE: ${{ steps.prepare.outputs.base }}
+      - name: Report a failed publish
+        if: failure()
         run: |
           source "$RUNNER_TEMP/dev-loop.sh"
           note=""
-          # Keep whatever the agent got done, so a failed run isn't lost work.
-          # Push with the workflow's own token: it can always write a branch,
-          # and a bad DEV_LOOP_TOKEN may be why the run failed.
-          if [ -n "$BASE" ] && git rev-parse --git-dir > /dev/null 2>&1; then
-            git add -A || true
-            git diff --cached --quiet || git commit -q -m "Partial work for #$ISSUE" || true
-            ahead="$(git rev-list --count "$BASE..HEAD" 2> /dev/null || echo 0)"
-            if [ "$ahead" -gt 0 ] && push_branch "$BRANCH" "$GH_TOKEN"; then
-              note=" The work so far is on the branch \`$BRANCH\`."
-            fi
+          if load_work && push_branch "$BRANCH" "$GH_TOKEN"; then
+            note=" The work so far is on the branch \`$BRANCH\`."
           fi
-          gh issue comment "$ISSUE" --body "The build run failed: $(run_url).$note Add the \`approved\` label again to retry."
+          gh issue comment "$ISSUE" --body "The build passed but publishing it failed: $(run_url).$note Add the \`approved\` label again to retry."
           set_state "$ISSUE" loop-failed
 
       - name: Wake the next build
-        if: always() && steps.pick.outputs.issue != ''
+        if: always()
         run: |
           waiting="$(gh issue list --state open --label approved --limit 1 --json number --jq 'length')"
           if [ "$waiting" -gt 0 ]; then

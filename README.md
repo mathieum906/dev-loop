@@ -12,7 +12,7 @@ Each ticket carries one of these labels.
 | `designing` | Design agent | It reads the ticket, `CLAUDE.md` and the code, then posts a design. A concept too big for one PR becomes several tickets, each with its own design. |
 | `needs-approval` | You | Reply and the design gets revised. Comment `/approve` or add `approved` to queue the build. |
 | `approved` | Build agent | The oldest approved ticket is built next, one at a time. |
-| `building` | Build agent | It implements the design on `dev-loop/issue-N` and runs the check command. The workflow runs the check again, pushes, and opens the PR. |
+| `building` | Build agent | It implements the design on `dev-loop/issue-N` and runs the check command. The workflow runs the check again, then a separate job pushes and opens the PR. |
 | `in-review` | You | Review and merge. The PR closes the ticket. |
 | `loop-failed` | You | A run failed. The comment links the run. Add `idea` or `approved` again to retry. |
 
@@ -24,7 +24,7 @@ A comment approves a design when `/approve` is its first word or stands alone on
 
 - A check command that proves a change is sound, such as tests plus typecheck.
 - A `CLAUDE.md` that describes the architecture and conventions. Both agents read it on every run, and it is the only place they learn about the project.
-- CI that runs the check command on pull requests, and a protected default branch that requires it. `templates/ci.yml` is a starting point.
+- CI that runs the check command on pull requests. `templates/ci.yml` is a starting point. If your GitHub plan allows it, protect the default branch and require that check. The free plan doesn't offer branch protection on private repositories, and the loop doesn't depend on it.
 
 ## Set up once
 
@@ -59,7 +59,6 @@ A comment approves a design when `/approve` is its first word or stands alone on
 | `design_model` | `fable` | Model for the design agent. |
 | `build_model` | `opus` | Model for the build agent. |
 | `runs_on` | `ubuntu-latest` | Runner label. |
-| `use_claude_app` | `false` | Authenticate the Claude action as the Claude GitHub App. Needs the app installed on the project. |
 | `show_full_output` | `false` | Print everything the agents say and do into the run log. Turn it on to debug a failing run. |
 
 ## Why the extra token
@@ -70,7 +69,9 @@ Without it the loop falls back to the workflow token. Two things change. You mus
 
 ## How the queue works
 
-The labels are the queue. A workflow run is only a wake-up call. Every build run takes the oldest open ticket labelled `approved`, whichever event started the run, and a finished run starts another if tickets are still waiting. Builds run one at a time per repository.
+The labels are the queue. A workflow run is only a wake-up call. Every run takes the oldest open ticket labelled `approved`, whichever event started the run, and a finished run starts another if tickets are still waiting.
+
+Builds run one at a time per repository, and the `building` label is the lock. While a ticket carries it, no other ticket is picked. Every build ends by moving its ticket out of `building`, pass or fail. If a run is ever killed so hard that it can't, the queue stops. Remove the `building` label from that ticket by hand and add `approved` to restart it.
 
 Each build branches from the default branch as it is at that moment. Two approved tickets that touch the same code will conflict until you merge the first PR, so approve related tickets one at a time.
 
@@ -78,7 +79,9 @@ Each build branches from the default branch as it is at that moment. Two approve
 
 - Plain shell steps do every GitHub write: comments, labels, new issues, the push and the PR. The agents' job is to read and write files in the checkout.
 - The design agent's shell and web tools are disallowed, which leaves it file tools only. Its job's token can't write to the repository, and its checkout is thrown away after the run.
-- The build agent can run any command on the runner, and its job's token can push. Its prompt tells it not to, but the real guard is a protected default branch. Don't run the loop on a project without one.
+- The build agent can run any command on the runner, so it runs in a job whose token can only read. `DEV_LOOP_TOKEN` is not in that job. The check command runs there too, after the agent has stopped.
+- The agent's commits travel to a separate publish job as a git bundle. That job holds the tokens that can write, and it runs only git and gh. It never checks out or executes what the agent wrote.
+- The one secret the agents can reach is the Claude credential, which they need to run at all.
 - Ticket text is input to the agents. Only someone with write access can add a label or trigger a revision, but anyone who can file an issue supplies text an agent will read once you add `idea`. Read a ticket before you label it.
 - The second approval is the PR merge. Don't enable auto-merge on loop PRs until you trust the loop on that project.
 
@@ -88,4 +91,5 @@ A private sandbox project has run the loop end to end: the `idea` label, a desig
 
 - `allowed_bots: "github-actions[bot]"` letting a queued build start after the previous one finishes. Approve two tickets at once to see it.
 - The fallback without `DEV_LOOP_TOKEN`.
-- `use_claude_app: true`.
+
+That pass ran before the build was split into separate pick, build and publish jobs. The split has passed local tests of each step and has not yet built a ticket on GitHub.
