@@ -13,7 +13,7 @@ Each ticket carries one of these labels.
 | `needs-approval` | You | Reply and the design gets revised. Comment `/approve` or add `approved` to queue the build. |
 | `approved` | Build agent | The oldest approved ticket is built next, one at a time. |
 | `building` | Build agent | It implements the design on `dev-loop/issue-N` and runs the check command. The workflow runs the check again, then a separate job pushes and opens the PR. |
-| `in-review` | You | Review and merge. The PR closes the ticket. |
+| `in-review` | You | Review and merge. The PR closes the ticket, and a closed ticket loses its loop labels. |
 | `loop-failed` | You | A run failed. The comment links the run. Add `idea` or `approved` again to retry. |
 
 If the build agent can't build a design as written, it says why on the ticket and the ticket goes back to `needs-approval`.
