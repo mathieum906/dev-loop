@@ -11,6 +11,9 @@
 #   --dry-run       print what would happen and change nothing
 #
 # Secrets are separate: run scripts/set-secrets.sh for them.
+#
+# The project follows the loop's v1 tag. Set DEV_LOOP_REF=main to follow the
+# main branch instead, which is what a test project wants.
 set -euo pipefail
 
 pr=false
@@ -19,7 +22,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --pr) pr=true; shift ;;
     --dry-run) dry=true; shift ;;
-    -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; break ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
     *) break ;;
@@ -31,6 +34,7 @@ check="${2:?give the check command, for example \"npm test\"}"
 setup="${3:-}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
+ref="${DEV_LOOP_REF:-v1}"
 path=".github/workflows/dev-loop.yml"
 
 # Which repository holds the loop: DEV_LOOP_REPO, or this checkout's origin.
@@ -69,7 +73,7 @@ permissions:
 
 jobs:
   loop:
-    uses: $loop_repo/.github/workflows/loop.yml@main
+    uses: $loop_repo/.github/workflows/loop.yml@$ref
     with:
       check_command: $(yaml_quote "$check")
 EOF
@@ -90,7 +94,7 @@ old="$(gh api "repos/$repo/contents/$path?ref=$default_branch" --jq .content 2> 
 sha="$(gh api "repos/$repo/contents/$path?ref=$default_branch" --jq .sha 2> /dev/null || true)"
 
 echo "Repository:     $repo (default branch $default_branch)"
-echo "Loop:           $loop_repo"
+echo "Loop:           $loop_repo@$ref"
 echo "Check command:  $check"
 echo "Setup command:  ${setup:-none}"
 echo

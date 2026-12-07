@@ -75,6 +75,16 @@ To cover many repositories with one GitHub token, create the fine-grained token 
 
 `templates/dev-loop.yml` shows the workflow file the script writes, if you'd rather add it by hand.
 
+## Versions
+
+Projects call the loop at the `v1` tag, so a change on `main` reaches them only when the tag moves. To release, test the change on a project that follows `main`, then move the tag:
+
+```bash
+git tag -f v1 && git push -f origin v1
+```
+
+`DEV_LOOP_REF=main scripts/add-to-repo.sh owner/test-project "npm test"` points a test project at `main`. Run the script again without the variable to put it back on `v1`. Tags like `v1.0.0` mark each release and never move.
+
 ## Inputs
 
 | Input | Default | Meaning |

@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   loop:
-    uses: mathieum906/dev-loop/.github/workflows/loop.yml@main
+    uses: mathieum906/dev-loop/.github/workflows/loop.yml@v1
     with:
       # Installs the toolchain and dependencies on a fresh runner.
       setup_command: corepack enable && pnpm install --frozen-lockfile
